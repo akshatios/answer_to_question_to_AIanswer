@@ -16,6 +16,7 @@ class ProcessingStatus(str, Enum):
 # ── Internal data models ──────────────────────────────────────────────────────
 
 class AnswerItem(BaseModel):
+    model_config = {"frozen": False}
     number: str = Field(..., description="Question number like 'a)', '1.', 'Q2'")
     text: str   = Field(..., description="Full extracted answer text")
 

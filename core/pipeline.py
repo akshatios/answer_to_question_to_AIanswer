@@ -29,23 +29,39 @@ def run_pipeline(job_id: str, pdf_path: str):
         images = pdf_to_images(pdf_path)
         logger.info(f"[{job_id}] {len(images)} pages found")
 
-        # ── Step 2: Vision OCR per page ──────────────────────────────────────
+        # ── Step 2: Stateful Vision OCR per page ──────────────────────────
         raw_texts = []
+        last_answer_number = None
         for i, img_bytes in enumerate(images):
             logger.info(f"[{job_id}] OCR on page {i+1}/{len(images)}")
             job_store.update(job_id,
                 message=f"Extracting handwriting from page {i+1}/{len(images)}...")
-            raw = extract_answers_from_image(img_bytes)
+            raw = extract_answers_from_image(img_bytes, last_answer_number=last_answer_number)
             raw_texts.append(raw)
+            # Update state: track last seen answer number for next page context
+            page_answers = parse_answers(raw)
+            if page_answers:
+                last_answer_number = page_answers[-1].number
 
-        # ── Step 3: Parse answers ─────────────────────────────────────────────
+        # ── Step 3: Parse & merge multi-page answers ──────────────────────
         job_store.update(job_id,
             status=ProcessingStatus.PARSING,
             message="Parsing answer numbers and text...")
         logger.info(f"[{job_id}] Parsing answers")
+
         all_answers = []
         for raw in raw_texts:
             all_answers.extend(parse_answers(raw))
+
+        # Merge consecutive answers with the same number (multi-page answers)
+        merged = []
+        for answer in all_answers:
+            if merged and merged[-1].number == answer.number:
+                merged[-1].text += "\n" + answer.text
+                logger.info(f"Merged continuation page into {answer.number}")
+            else:
+                merged.append(answer)
+        all_answers = merged
 
         if not all_answers:
             raise ValueError("No answers could be extracted from the PDF.")
