@@ -11,8 +11,13 @@ class JobStore:
         self._jobs: dict[str, JobRecord] = {}
         self._lock = threading.Lock()
 
-    def create(self, job_id: str, original_filename: str) -> JobRecord:
-        record = JobRecord(job_id=job_id, original_filename=original_filename)
+    def create(self, job_id: str, original_filename: str, filenames: list[str] = None) -> JobRecord:
+        record = JobRecord(
+            job_id=job_id,
+            original_filename=original_filename,
+            filenames=filenames or [original_filename],
+            pdf_count=len(filenames) if filenames else 1,
+        )
         with self._lock:
             self._jobs[job_id] = record
         return record

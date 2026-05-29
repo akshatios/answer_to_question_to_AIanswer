@@ -40,7 +40,7 @@ Task:
 
 def _build_chain() -> object:
     llm = ChatOpenAI(
-        model=os.getenv("OPENAI_MODEL", "gpt-5.4"),
+        model=os.getenv("QUESTION_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o")),
         api_key=os.getenv("OPENAI_API_KEY"),
         temperature=0.3,
         max_completion_tokens=300,

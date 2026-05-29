@@ -129,61 +129,62 @@ def create_question_pdf(questions: list[QuestionItem], output_path: str) -> str:
     import re as _re
     from collections import OrderedDict
 
-    # Group by main number: "1A","1B" -> key "1"; "2A","2B" -> key "2"; "3" -> key "3"
-    grouped: OrderedDict[str, list[tuple[str, QuestionItem]]] = OrderedDict()
-    for item in questions:
-        m = _re.match(r"^(\d+)([A-Za-z]?)$", item.number.strip())
+    # Parse number into (main, sub, subsub): "1Aa" → ("1","A","a"), "1A" → ("1","A",""), "1" → ("1","","")
+    def split_levels(num: str):
+        m = _re.match(r"^(\d+)([A-Z]?)([a-z]?)$", num.strip())
         if m:
-            main, sub = m.group(1), m.group(2).upper()
-        else:
-            main, sub = item.number.strip(), ""
-        grouped.setdefault(main, []).append((sub, item))
+            return m.group(1), m.group(2), m.group(3)
+        return num, "", ""
+
+    # Build 3-level nested structure: {main: {sub: [(subsub, item)]}}
+    grouped: OrderedDict[str, OrderedDict[str, list]] = OrderedDict()
+    for item in questions:
+        main, sub, subsub = split_levels(item.number)
+        grouped.setdefault(main, OrderedDict())
+        grouped[main].setdefault(sub, []).append((subsub, item))
 
     group_list = list(grouped.items())
-    for g_idx, (main_num, parts) in enumerate(group_list):
-        has_subparts = len(parts) > 1 or (len(parts) == 1 and parts[0][0] != "")
+    for g_idx, (main_num, sub_dict) in enumerate(group_list):
+        # Q.1
+        story.append(Paragraph(f"Q.{main_num}", styles["q_number"]))
+        story.append(Spacer(1, 4))
 
-        if has_subparts:
-            story.append(Paragraph(f"Q.{main_num}", styles["q_number"]))
-            story.append(Spacer(1, 4))
+        for sub_label, subsub_list in sub_dict.items():
+            if sub_label:
+                # Q.1 A
+                story.append(Paragraph(
+                    f"&nbsp;&nbsp;&nbsp;&nbsp;{sub_label}",
+                    styles["q_number"],
+                ))
+                story.append(Spacer(1, 2))
 
-            for sub_label, item in parts:
-                label = f"({sub_label})" if sub_label else ""
-                sub_num_para  = Paragraph(label, styles["q_number"])
-                sub_text_para = Paragraph(item.question, styles["q_text"])
+            for subsub_label, item in subsub_list:
+                q_safe = item.question.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+                if subsub_label:
+                    # Q.1 A a
+                    label_str = f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{subsub_label})"
+                    indent = 3.5 * cm
+                elif sub_label:
+                    label_str = ""
+                    indent = 2.0 * cm
+                else:
+                    label_str = ""
+                    indent = 0.5 * cm
 
-                sub_table = Table(
-                    [[sub_num_para, sub_text_para]],
-                    colWidths=[1.5 * cm, None],
-                    hAlign="LEFT",
-                )
-                sub_table.setStyle(TableStyle([
-                    ("VALIGN",       (0, 0), (-1, -1), "TOP"),
-                    ("LEFTPADDING",  (0, 0), (0, 0),  18),
-                    ("LEFTPADDING",  (1, 0), (1, 0),  4),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING",   (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING",(0, 0), (-1, -1), 6),
+                num_para  = Paragraph(label_str, styles["q_number"])
+                text_para = Paragraph(q_safe, ParagraphStyle(
+                    "QTextDyn", parent=styles["q_text"], leftIndent=indent
+                ))
+                tbl = Table([[num_para, text_para]],
+                    colWidths=[indent, None], hAlign="LEFT")
+                tbl.setStyle(TableStyle([
+                    ("VALIGN",       (0,0),(-1,-1),"TOP"),
+                    ("LEFTPADDING",  (0,0),(-1,-1), 0),
+                    ("RIGHTPADDING", (0,0),(-1,-1), 0),
+                    ("TOPPADDING",   (0,0),(-1,-1), 0),
+                    ("BOTTOMPADDING",(0,0),(-1,-1), 6),
                 ]))
-                story.append(sub_table)
-        else:
-            _, item = parts[0]
-            num_para  = Paragraph(f"Q.{main_num}", styles["q_number"])
-            text_para = Paragraph(item.question, styles["q_text"])
-
-            table = Table(
-                [[num_para, text_para]],
-                colWidths=[1.2 * cm, None],
-                hAlign="LEFT",
-            )
-            table.setStyle(TableStyle([
-                ("VALIGN",      (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING",(0, 0), (-1, -1), 0),
-                ("TOPPADDING",  (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING",(0, 0), (-1, -1), 0),
-            ]))
-            story.append(table)
+                story.append(tbl)
 
         if g_idx < len(group_list) - 1:
             story.append(HRFlowable(

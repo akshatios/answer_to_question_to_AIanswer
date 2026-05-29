@@ -38,6 +38,8 @@ class AnswerSheetItem(BaseModel):
 class JobRecord(BaseModel):
     job_id: str
     original_filename: str
+    filenames: list[str] = []
+    pdf_count: int = 1
     status: ProcessingStatus = ProcessingStatus.PENDING
     message: str = "Job created, waiting to start."
     total_answers: int = 0
@@ -52,12 +54,14 @@ class UploadResponse(BaseModel):
     job_id: str
     message: str
     status_url: str
+    pdf_count: int = 1
 
 
 class JobStatusResponse(BaseModel):
     job_id: str
     status: ProcessingStatus
     message: str
+    pdf_count: int = 1
     total_answers: int = 0
     questions_generated: int = 0
     answers_generated: int = 0

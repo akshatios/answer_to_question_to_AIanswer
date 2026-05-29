@@ -7,170 +7,97 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# ── Number normalization ───────────────────────────────────────────────────────
-# Handles all formats:
-#   Q1, Q1A, Q.1(a), 1A, 1(A), 4.(A), Section-A Q1,
-#   PART-B Q2, (i), (ii), roman numerals, 1(a)(i), A1, B2
-
-# Roman numeral map
-ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5,
-         "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
-
-# Primary: Q1A, Q1(A), Q.1(a), 1A, 1(A), 4.(A), 1(a)(i)
-PRIMARY_RE = re.compile(
-    r"^(?:(?:section|part)[\s\-:]*[a-z][\s\-:]*)??"   # optional Section-A / Part-B
-    r"(?:Q(?:uestion)?[\s.\-:]*)?"                      # optional Q/Question
-    r"(\d+)"                                            # main number
-    r"[\s.()\[\]-]*"                                    # separators
-    r"([A-Za-z])?"                                      # optional sub-part letter
-    r"[\s.()\[\]-]*"                                    # separators
-    r"([ivxIVX]+)?",                                    # optional roman sub-sub
-    re.IGNORECASE,
-)
-
-# Section-style: "Section A", "Part B", "SECTION-A Q1"
-SECTION_RE = re.compile(
-    r"^(?:section|part)[\s\-:]*([A-Za-z\d]+)",
-    re.IGNORECASE,
-)
-
-# Sub-part only: (a), (b), (i), (ii), a), b)
-SUB_ONLY_RE = re.compile(
-    r"^[\(\[]?\s*([A-Za-z]|i{1,3}|iv|vi{0,3}|ix|x)\s*[\)\]]?$",
-    re.IGNORECASE,
-)
-
-# A1, B2 style
-ALPHA_NUM_RE = re.compile(r"^([A-Za-z])(\d+)$")
+# After post-processing, only these labels arrive here
+_MAIN_RE    = re.compile(r"^Q\.(\d+)$")
+_SECTION_RE = re.compile(r"^([A-D])\.$")
+_SUB_RE     = re.compile(r"^([a-d])\)$")
+_CONT_RE    = re.compile(r"^CONTINUATION$", re.IGNORECASE)
 
 
-def normalize_number(raw: str, last_main: Optional[str] = None) -> tuple[str, str]:
-    """
-    Returns (main, sub) normalized.
-    Examples:
-        "Q1A"        → ("1", "A")
-        "1(a)(i)"    → ("1", "A")
-        "Section-A"  → ("A", "")
-        "(ii)"       → (last_main, "II") if last_main else ("ii", "")
-        "A1"         → ("A1", "")
-        "CONTINUATION" → ("CONTINUATION", "")
-    """
-    raw = raw.strip()
-
-    # clean OCR noise
-    raw = re.sub(r"[|;'\u2019\u2018]", "", raw).strip()
-
-    if not raw:
-        return last_main or "?", ""
-
-    if raw.upper() == "CONTINUATION":
-        return last_main or "CONTINUATION", ""
-
-    # Sub-part only: (a), (b), (i), (ii)
-    sub_m = SUB_ONLY_RE.match(raw)
-    if sub_m and last_main:
-        sub = sub_m.group(1).upper()
-        # convert roman to letter if needed
-        if sub.lower() in ROMAN:
-            sub = str(ROMAN[sub.lower()])
-        return last_main, sub
-
-    # Section/Part style
-    sec_m = SECTION_RE.match(raw)
-    if sec_m:
-        return sec_m.group(1).upper(), ""
-
-    # A1, B2 style
-    an_m = ALPHA_NUM_RE.match(raw)
-    if an_m:
-        return raw.upper(), ""
-
-    # Primary pattern
-    p_m = PRIMARY_RE.match(raw)
-    if p_m:
-        main = p_m.group(1) or ""
-        sub  = (p_m.group(2) or "").upper()
-        return main, sub
-
-    return raw, ""
+def _classify(label: str) -> tuple[str, str]:
+    """Returns (type, value): type in main/section/subpart/continuation/noise"""
+    label = label.strip()
+    m = _MAIN_RE.match(label)
+    if m: return "main", m.group(1)
+    m = _SECTION_RE.match(label)
+    if m: return "section", m.group(1)
+    m = _SUB_RE.match(label)
+    if m: return "subpart", m.group(1)
+    if _CONT_RE.match(label): return "continuation", ""
+    return "noise", ""
 
 
-def build_normalized(main: str, sub: str) -> str:
-    return f"{main}{sub}" if sub else main
+def _key(main: str, section: str, subpart: str) -> str:
+    k = main
+    if section: k += section
+    if subpart: k += subpart
+    return k
 
-
-# ── Parser ─────────────────────────────────────────────────────────────────────
 
 def parse_answers(raw_text: str) -> list[AnswerItem]:
-    """
-    Universal subject-agnostic parser.
-
-    Handles:
-    - All question number formats
-    - Section/Part based numbering
-    - Roman numerals
-    - Nested numbering 1(a)(i)
-    - Continuation pages
-    - Duplicate/multi-page merging
-    - OCR noise cleanup
-    """
-    if not raw_text:
-        return []
-
-    if "NO_CONTENT" in raw_text.upper():
+    if not raw_text or "NO_CONTENT" in raw_text.upper():
         return []
 
     raw_text = raw_text.replace("\r\n", "\n")
-
     blocks = re.split(r"\n\s*-{3,}\s*\n?", raw_text)
 
-    # OrderedDict to preserve order and merge duplicates
     answers: OrderedDict[str, str] = OrderedDict()
-
-    last_main: Optional[str] = None
-    last_full: Optional[str] = None
+    cur_main: Optional[str] = None
+    cur_sec:  Optional[str] = None
+    cur_sub:  Optional[str] = None
+    last_key: Optional[str] = None
 
     for idx, block in enumerate(blocks):
         block = block.strip()
         if not block:
             continue
 
-        num_match  = re.search(r"ANSWER_NUMBER\s*:\s*(.+)", block, re.IGNORECASE)
-        text_match = re.search(r"ANSWER_TEXT\s*:\s*([\s\S]+)", block, re.IGNORECASE)
+        num_m  = re.search(r"ANSWER_NUMBER\s*:\s*(.+)", block, re.IGNORECASE)
+        text_m = re.search(r"ANSWER_TEXT\s*:\s*([\s\S]+)", block, re.IGNORECASE)
 
-        if not text_match:
-            logger.warning(f"Missing ANSWER_TEXT in block #{idx}: {block[:80]}")
+        if not text_m:
             continue
 
-        text = text_match.group(1).strip()
-
+        text = text_m.group(1).strip()
         if len(text) < 5:
-            logger.warning(f"Skipping short fragment in block #{idx}: {text[:40]}")
             continue
 
-        raw_number = num_match.group(1).strip() if num_match else ""
+        raw_label = num_m.group(1).strip() if num_m else ""
+        ltype, lval = _classify(raw_label)
 
-        main, sub = normalize_number(raw_number, last_main)
+        if ltype == "main":
+            cur_main = lval
+            cur_sec  = None
+            cur_sub  = None
 
-        if not main:
-            logger.warning(f"Could not normalize number: '{raw_number}', using last: {last_full}")
-            if last_full:
-                normalized = last_full
+        elif ltype == "section" and cur_main:
+            cur_sec = lval
+            cur_sub = None
+
+        elif ltype == "subpart" and cur_main:
+            cur_sub = lval
+
+        elif ltype in ("continuation", "noise"):
+            if last_key and last_key in answers:
+                if text not in answers[last_key]:
+                    answers[last_key] += "\n\n" + text
             else:
-                continue
-        else:
-            normalized = build_normalized(main, sub)
+                logger.warning(f"Block #{idx} '{raw_label}' skipped — no prior answer")
+            continue
 
-        last_main = main
-        last_full = normalized
+        if not cur_main:
+            logger.warning(f"Block #{idx} skipped — no main question seen yet")
+            continue
 
-        # Merge duplicates (multi-page continuation)
-        if normalized in answers:
-            if text not in answers[normalized]:
-                answers[normalized] += "\n\n" + text
+        key = _key(cur_main, cur_sec or "", cur_sub or "")
+        last_key = key
+
+        if key in answers:
+            if text not in answers[key]:
+                answers[key] += "\n\n" + text
         else:
-            answers[normalized] = text
+            answers[key] = text
 
     result = [AnswerItem(number=k, text=v.strip()) for k, v in answers.items()]
-    logger.info(f"Parsed {len(result)} answers from raw text")
+    logger.info(f"Parsed {len(result)} answers")
     return result

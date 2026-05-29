@@ -15,6 +15,7 @@ def get_status(job_id: str):
         job_id=job_id,
         status=job.status,
         message=job.message,
+        pdf_count=job.pdf_count,
         total_answers=job.total_answers,
         questions_generated=job.questions_generated,
         answers_generated=job.answers_generated,

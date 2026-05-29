@@ -132,53 +132,62 @@ def create_answer_sheet_pdf(answers: list[AnswerSheetItem], output_path: str) ->
     story.append(HRFlowable(width="100%", thickness=0.5,
         color=colors.HexColor("#cccccc"), spaceAfter=16))
 
-    # Group by main number same as question PDF
+    # Group by 3 levels: "1Aa" → main="1", sub="A", subsub="a"
     from collections import OrderedDict
-    grouped: OrderedDict[str, list[tuple[str, AnswerSheetItem]]] = OrderedDict()
-    for item in answers:
-        m = re.match(r"^(\d+)([A-Za-z]?)$", item.number.strip())
+
+    def split_levels(num: str):
+        m = re.match(r"^(\d+)([A-Z]?)([a-z]?)$", num.strip())
         if m:
-            main, sub = m.group(1), m.group(2).upper()
-        else:
-            main, sub = item.number.strip(), ""
-        grouped.setdefault(main, []).append((sub, item))
+            return m.group(1), m.group(2), m.group(3)
+        return num, "", ""
+
+    grouped: OrderedDict[str, OrderedDict[str, list]] = OrderedDict()
+    for item in answers:
+        main, sub, subsub = split_levels(item.number)
+        grouped.setdefault(main, OrderedDict())
+        grouped[main].setdefault(sub, []).append((subsub, item))
 
     group_list = list(grouped.items())
-    for g_idx, (main_num, parts) in enumerate(group_list):
-        has_subparts = len(parts) > 1 or (len(parts) == 1 and parts[0][0] != "")
+    for g_idx, (main_num, sub_dict) in enumerate(group_list):
+        story.append(Paragraph(f"Q.{main_num}", styles["q_label"]))
+        story.append(Spacer(1, 4))
 
-        if has_subparts:
-            story.append(Paragraph(f"Q.{main_num}", styles["q_label"]))
-            story.append(Spacer(1, 4))
+        for sub_label, subsub_list in sub_dict.items():
+            if sub_label:
+                story.append(Paragraph(
+                    f"&nbsp;&nbsp;&nbsp;&nbsp;{sub_label}",
+                    styles["q_label"],
+                ))
+                story.append(Spacer(1, 2))
 
-            for sub_label, item in parts:
-                label = f"({sub_label})" if sub_label else ""
+            for subsub_label, item in subsub_list:
+                q_safe = item.question.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
 
-                # Question line
-                q_safe = item.question.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                num_para = Paragraph(label, styles["q_label"])
-                q_para   = Paragraph(q_safe, styles["q_text"])
-                tbl = Table([[num_para, q_para]], colWidths=[1.5 * cm, None], hAlign="LEFT")
+                if subsub_label:
+                    label_str = f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{subsub_label})"
+                    indent = 3.5 * cm
+                elif sub_label:
+                    label_str = ""
+                    indent = 2.0 * cm
+                else:
+                    label_str = ""
+                    indent = 0.5 * cm
+
+                num_para = Paragraph(label_str, styles["q_label"])
+                q_para   = Paragraph(q_safe, ParagraphStyle(
+                    "ASQTextDyn", parent=styles["q_text"], leftIndent=indent
+                ))
+                tbl = Table([[num_para, q_para]], colWidths=[indent, None], hAlign="LEFT")
                 tbl.setStyle(TableStyle([
-                    ("VALIGN",       (0, 0), (-1, -1), "TOP"),
-                    ("LEFTPADDING",  (0, 0), (0, 0),  18),
-                    ("LEFTPADDING",  (1, 0), (1, 0),  4),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING",   (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING",(0, 0), (-1, -1), 2),
+                    ("VALIGN",       (0,0),(-1,-1),"TOP"),
+                    ("LEFTPADDING",  (0,0),(-1,-1), 0),
+                    ("RIGHTPADDING", (0,0),(-1,-1), 0),
+                    ("TOPPADDING",   (0,0),(-1,-1), 0),
+                    ("BOTTOMPADDING",(0,0),(-1,-1), 2),
                 ]))
                 story.append(tbl)
-
-                # Answer lines
                 story.extend(_render_answer_lines(item.answer, styles))
                 story.append(Spacer(1, 8))
-        else:
-            _, item = parts[0]
-            q_safe = item.question.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            story.append(Paragraph(f"Q.{main_num}", styles["q_label"]))
-            story.append(Paragraph(q_safe, styles["q_text"]))
-            story.extend(_render_answer_lines(item.answer, styles))
-            story.append(Spacer(1, 8))
 
         if g_idx < len(group_list) - 1:
             story.append(HRFlowable(width="100%", thickness=0.5,
